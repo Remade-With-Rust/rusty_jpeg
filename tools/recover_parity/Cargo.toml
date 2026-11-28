@@ -1,0 +1,23 @@
+# Recover-mode parity harness: this tree's decoder against the released 0.5.0,
+# zune-jpeg 0.5.15 (the decoder Freehold is retiring) and libjpeg-turbo's djpeg
+# output (PNM files made separately). Not part of the published crate: cargo
+# leaves a nested package out of `cargo package`, and the empty [workspace]
+# keeps it out of the crate's own build.
+[package]
+name = "recover_parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusty_jpeg = { path = "../.." }
+rusty_jpeg_base = { package = "rusty_jpeg", version = "=0.5.0" }
+zune-jpeg = "=0.5.15"
+zune-core = "0.5"
+rusty_alloc-api = "2.6.0"
+
+[features]
+# Both decoders without arch code, for the `platform_independent` identity gate.
+platform_independent = ["rusty_jpeg/platform_independent", "rusty_jpeg_base/platform_independent"]
