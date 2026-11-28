@@ -264,7 +264,17 @@ fn truncation_anywhere() {
                 // the header too, as libjpeg-turbo outputs one.
                 Ok((out, warnings)) => {
                     assert_eq!(out.len(), whole, "{name} cut at {cut}");
-                    assert!(warnings.contains(&Warning::Truncated), "{name} {cut}");
+                    // `MissingEoi` where every scan was decoded in full.
+                    assert!(
+                        warnings.contains(&Warning::Truncated)
+                            || warnings.contains(&Warning::MissingEoi),
+                        "{name} {cut}"
+                    );
+                    assert!(
+                        !(warnings.contains(&Warning::Truncated)
+                            && warnings.contains(&Warning::MissingEoi)),
+                        "{name} {cut}"
+                    );
                     assert!(cut >= first_scan + header, "{name} {cut}");
                 }
                 Err(Error::UnexpectedEof) => {
@@ -279,9 +289,17 @@ fn truncation_anywhere() {
                 "{name} {cut}"
             );
         }
-        // Only the EOI gone: every sample is there.
-        let (out, _) = decode(&bytes[..bytes.len() - 2]).unwrap();
+        // Only the EOI gone: every sample is there, and the decoder says so
+        // -- except for an arithmetic-coded image, whose decoder cannot tell
+        // the end of its data from coded zeros.
+        let (out, warnings) = decode(&bytes[..bytes.len() - 2]).unwrap();
         assert!(out == samples(bytes), "{name} without EOI");
+        let expected = if name.contains("arithmetic") {
+            Warning::Truncated
+        } else {
+            Warning::MissingEoi
+        };
+        assert_eq!(warnings, [expected], "{name} without EOI");
     }
 }
 

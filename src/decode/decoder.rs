@@ -207,6 +207,11 @@ pub struct Decoder<R> {
     // How precisely each component's low coefficients are known so far, for
     // smoothing a progressive image whose data ends early.
     progression: Progression,
+    /// Per component: the zigzag positions some scan has coded to full
+    /// precision (every scan's band, cleared again by a first scan with a
+    /// point transform until a refinement brings it to `Al` = 0). All ones
+    /// for every component means the image needs no further scan.
+    coverage: [u64; MAX_COMPONENTS],
 
     // Maximum allowed size of decoded image buffer
     decoding_buffer_size_limit: usize,
@@ -369,6 +374,7 @@ impl<R: Source> Decoder<R> {
             nonzero: Vec::new(),
             coefficients_finished: [0; MAX_COMPONENTS],
             progression: Progression::default(),
+            coverage: [0; MAX_COMPONENTS],
             decoding_buffer_size_limit: usize::MAX,
             planar_output: false,
             planar_result: None,
@@ -390,11 +396,18 @@ impl<R: Source> Decoder<R> {
     /// libjpeg-turbo builds them, and each [`Warning`] names one kind of
     /// repair (each kind is listed once, in the order first met):
     ///
-    /// - [`Warning::Truncated`]: the data ended before the end-of-image
-    ///   marker. A baseline image is complete down to the MCU the data ran
+    /// - [`Warning::Truncated`]: the data ended before the image was
+    ///   complete. A baseline image is complete down to the MCU the data ran
     ///   out in and uniform grey below; a progressive image shows every block
     ///   at the precision the scans that did arrive gave it.
     ///   A stream cut right after its first scan header is all fill.
+    /// - [`Warning::MissingEoi`]: the data ended after a complete image; only
+    ///   the end-of-image marker (or what followed the last scan) is missing.
+    ///
+    /// Each kind has a [`WarningClass`](crate::decode::WarningClass): whether pixels are stand-ins,
+    /// decoded from damaged data, or untouched.
+    /// [`is_complete`](Self::is_complete) and [`has_damage`](Self::has_damage)
+    /// sum them up.
     /// - [`Warning::SegmentEndedEarly`], [`Warning::BadHuffmanCode`],
     ///   [`Warning::BadArithmeticCode`], [`Warning::RestartMarkerMismatch`],
     ///   [`Warning::ExtraneousBytes`], [`Warning::MissingScan`],
@@ -427,12 +440,60 @@ impl<R: Source> Decoder<R> {
         self.warnings.as_slice()
     }
 
-    /// Whether the last decode reached the end of the data before the
-    /// end-of-image marker ([`Warning::Truncated`]), so part of the image was
-    /// filled rather than decoded. A file missing only its final `FF D9`
-    /// reports this too, although every pixel of it was decoded.
+    /// Whether the last decode reached the end of the data before the image
+    /// was complete ([`Warning::Truncated`]), so part of it was filled rather
+    /// than decoded. A file missing only what follows a complete image (its
+    /// final `FF D9`, say) reports [`Warning::MissingEoi`] instead, and is
+    /// not truncated in this sense (until 0.5.1 it was).
     pub fn is_truncated(&self) -> bool {
         self.warnings.as_slice().contains(&Warning::Truncated)
+    }
+
+    /// Whether every pixel of the last decode came from coded data: no
+    /// warning of class [`WarningClass::Concealed`](crate::decode::WarningClass::Concealed) was raised. The stream
+    /// may still have been irregular, or damaged in a way the pixels show
+    /// ([`has_damage`](Self::has_damage)). With no warnings at all this is
+    /// true, as it is for a strict decode that returned `Ok`.
+    ///
+    /// | `is_complete()` | `has_damage()` | the pixels |
+    /// |---|---|---|
+    /// | true | false | what the undamaged file gives (no warning, or only [`Harmless`](crate::decode::WarningClass::Harmless) ones) |
+    /// | true | true | all decoded from coded data, some of it known damaged: may be wrong |
+    /// | false | true | some are stand-ins (fill, or decoded out of step) |
+    pub fn is_complete(&self) -> bool {
+        !self
+            .warnings
+            .as_slice()
+            .iter()
+            .any(Warning::conceals_pixels)
+    }
+
+    /// Whether the pixels of the last decode may differ from those of the
+    /// undamaged file: some warning is of class
+    /// [`Concealed`](crate::decode::WarningClass::Concealed) or
+    /// [`Damaged`](crate::decode::WarningClass::Damaged). See
+    /// [`is_complete`](Self::is_complete) for how the two combine.
+    pub fn has_damage(&self) -> bool {
+        self.warnings
+            .as_slice()
+            .iter()
+            .any(Warning::may_alter_pixels)
+    }
+
+    /// The warning for data that ended outside a scan's MCUs: `MissingEoi`
+    /// when the image is complete -- every component has every coefficient
+    /// at full precision from the scans decoded -- `Truncated` when a scan it
+    /// still needs may have been cut off.
+    fn end_of_data_warning(&self) -> Warning {
+        let complete = self.frame.as_ref().is_some_and(|frame| {
+            frame.entropy_coding == EntropyCoding::Huffman
+                && (0..frame.components.len()).all(|i| self.coverage[i] == !0)
+        });
+        if complete {
+            Warning::MissingEoi
+        } else {
+            Warning::Truncated
+        }
     }
 
     /// Refuse a damaged or incomplete stream instead of recovering it.
@@ -781,7 +842,8 @@ impl<R: Source> Decoder<R> {
             ($result:expr) => {
                 match $result {
                     Err(Error::UnexpectedEof) if scans_processed > 0 => {
-                        self.warnings.raise(Warning::Truncated)?;
+                        let warning = self.end_of_data_warning();
+                        self.warnings.raise(warning)?;
                         break;
                     }
                     other => other?,
@@ -872,6 +934,20 @@ impl<R: Source> Decoder<R> {
                     ));
                     if repaired {
                         self.warnings.raise(Warning::InvalidScanParameters)?;
+                    }
+                    let band = if frame.coding_process == CodingProcess::Lossless {
+                        !0
+                    } else {
+                        band_mask(scan.spectral_selection.start, scan.spectral_selection.end)
+                    };
+                    for &i in &scan.component_indices {
+                        if scan.successive_approximation_low == 0
+                            || frame.coding_process == CodingProcess::Lossless
+                        {
+                            self.coverage[i] |= band;
+                        } else {
+                            self.coverage[i] &= !band;
+                        }
                     }
 
                     // Validate the scan's Huffman table references ONCE, here,
@@ -1368,8 +1444,15 @@ impl<R: Source> Decoder<R> {
             // a stream that ends with a proper EOI but whose scans never bring
             // the low coefficients to full precision; such a stream decodes
             // here today, and its output is left exactly as it was.
+            // (`MissingEoi` leaves every coefficient exact, so smoothing would
+            // find nothing to do; it is listed so that no output depends on
+            // which of the two the end of the data was reported as.)
             let smoothing = if frame.coding_process == CodingProcess::DctProgressive
-                && self.warnings.as_slice().contains(&Warning::Truncated)
+                && self
+                    .warnings
+                    .as_slice()
+                    .iter()
+                    .any(|w| matches!(w, Warning::Truncated | Warning::MissingEoi))
             {
                 self.progression
                     .smoothing(&frame.components, |i| self.component_table(frame, i))
@@ -1532,7 +1615,11 @@ impl<R: Source> Decoder<R> {
         }
         // As for 8 bits (see `decode_planes`).
         let smoothing = if frame.coding_process == CodingProcess::DctProgressive
-            && self.warnings.as_slice().contains(&Warning::Truncated)
+            && self
+                .warnings
+                .as_slice()
+                .iter()
+                .any(|w| matches!(w, Warning::Truncated | Warning::MissingEoi))
         {
             self.progression
                 .smoothing(&frame.components, |i| self.component_table(frame, i))
@@ -2311,7 +2398,16 @@ impl<R: Source> Decoder<R> {
             self.warnings.raise(Warning::InvalidCoefficient)?;
         }
         if huffman.hit_end_of_data() {
-            self.warnings.raise(Warning::Truncated)?;
+            // Data that ran out while MCUs remained has raised `Truncated`
+            // already (`segment_ended_early`). Otherwise every MCU of this
+            // scan was decoded from real data, and the end was met looking
+            // for the marker after it.
+            let warning = if self.warnings.as_slice().contains(&Warning::Truncated) {
+                Warning::Truncated
+            } else {
+                self.end_of_data_warning()
+            };
+            self.warnings.raise(warning)?;
         }
         Ok(marker)
     }

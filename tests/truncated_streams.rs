@@ -94,8 +94,12 @@ fn missing_eoi_decodes_the_whole_image() {
             for missing in [2, 1] {
                 let data = &clean[..clean.len() - missing];
                 assert_eq!(l.decode(data), want, "dri={dri} missing={missing}");
-                assert_eq!(warnings_of(data), [Warning::Truncated]);
+                // Every scan decoded in full: only the EOI is missing.
+                assert_eq!(warnings_of(data), [Warning::MissingEoi]);
                 assert!(matches!(strict_error(data), Error::UnexpectedEof));
+                let mut d = Decoder::new(data);
+                d.decode().unwrap();
+                assert!(d.is_complete() && !d.has_damage() && !d.is_truncated());
             }
         }
     }
@@ -282,9 +286,18 @@ fn truncation_at_every_byte_offset_is_an_image_or_a_clean_error() {
                             );
                         } else {
                             assert_eq!(result.as_ref().ok(), Some(size), "{at}: {result:?}");
+                            // Cut inside the final `FF D9` (after every scan
+                            // decoded in full): `MissingEoi`; anywhere else
+                            // short of the end, `Truncated`.
+                            let eoi_only = !complete && len + 2 >= full.len();
                             assert_eq!(
                                 warnings.contains(&Warning::Truncated),
-                                !complete,
+                                !complete && !eoi_only,
+                                "{at}: {warnings:?}"
+                            );
+                            assert_eq!(
+                                warnings.contains(&Warning::MissingEoi),
+                                eoi_only,
                                 "{at}: {warnings:?}"
                             );
                             assert_eq!(warnings.is_empty(), complete, "{at}: {warnings:?}");
@@ -551,7 +564,8 @@ fn progressive_data_ending_between_scans_shows_the_scans_decoded() {
     assert_ne!(complete, want, "the AC scan must be visible");
     let no_eoi = &full[..full.len() - 2];
     assert_eq!(p.luma(no_eoi), complete);
-    assert_eq!(warnings_of(no_eoi), [Warning::Truncated]);
+    // Both bands coded in full: the image is complete without its EOI.
+    assert_eq!(warnings_of(no_eoi), [Warning::MissingEoi]);
 }
 
 /// The data ends inside the AC scan. Blocks the scan reached have their AC

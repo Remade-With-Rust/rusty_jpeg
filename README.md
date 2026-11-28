@@ -196,7 +196,8 @@ it, smoothed as libjpeg-turbo smooths it), and the decoder says what it did:
 let mut decoder = rusty_jpeg::Decoder::new(&bytes[..]);
 let pixels = decoder.decode()?;          // Ok: the recoverable part of the image
 if decoder.is_truncated() {
-    // the data ended before the end-of-image marker
+    // the data ended before the image was complete (`MissingEoi`, not
+    // this, when only the end-of-image marker is missing)
 }
 for warning in decoder.warnings() {      // empty for a complete, well-formed file
     eprintln!("recovered from: {warning}");

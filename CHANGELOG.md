@@ -14,6 +14,11 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+### Added
+
+- *(decode)* `WarningClass` and `Warning::class` / `conceals_pixels` / `may_alter_pixels`: every warning is `Concealed` (some pixels are stand-ins), `Damaged` (decoded from data known damaged; may be wrong) or `Harmless` (irregular stream, pixels untouched). `Decoder::is_complete` and `Decoder::has_damage` sum up a decode.
+- *(decode)* `Warning::MissingEoi`: the data ended after a complete image (only the end-of-image marker missing). It used to be reported as `Truncated`; strict mode still refuses it with `Error::UnexpectedEof`.
+
 ## [0.5.1](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.0...v0.5.1) - 2026-11-28
 
 ### Fixed
