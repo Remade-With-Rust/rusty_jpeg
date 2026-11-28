@@ -14,6 +14,12 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+## [0.4.16](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.4.15...v0.4.16) - 2026-11-28
+
+### Fixed
+
+- *(decode)* bit-exact SIMD IDCT and YCbCr kernels, same pixels on every CPU ([#47](https://github.com/Remade-With-Rust/rusty_jpeg/pull/47))
+
 ## [0.4.15](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.4.14...v0.4.15) - 2026-11-27
 
 ### Fixed
