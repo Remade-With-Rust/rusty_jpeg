@@ -14,6 +14,12 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.0...v0.5.1) - 2026-11-28
+
+### Fixed
+
+- *(decode)* recovering mode opens every damaged file zune-jpeg opened (Freehold corpora) ([#49](https://github.com/Remade-With-Rust/rusty_jpeg/pull/49))
+
 ### Added
 
 - *(decode)* `Concealment` and `Decoder::set_concealment`: `CarryDc` fills the rest of a segment that ran out of data with each component's last good DC instead of libjpeg-turbo's mid-grey (opt-in; the default is unchanged).
