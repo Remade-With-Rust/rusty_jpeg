@@ -14,5 +14,10 @@ fuzz_target!(|data: &[u8]| {
     // real defects instead of OOMing on a declared 65535x65535 image.
     d.set_max_decoding_buffer_size(64 * 1024 * 1024);
     d.set_single_threaded(true);
+    // Half the inputs through each concealment: `CarryDc` has its own block
+    // decoder near the end of a segment's data.
+    if data.len() % 2 == 1 {
+        d.set_concealment(rusty_jpeg::decode::Concealment::CarryDc);
+    }
     let _ = d.decode();
 });

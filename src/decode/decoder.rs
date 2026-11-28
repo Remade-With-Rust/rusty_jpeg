@@ -6,8 +6,8 @@ use crate::decode::huffman::{
 use crate::decode::marker::Marker;
 use crate::decode::parser::{
     parse_app, parse_com, parse_dac, parse_dht, parse_dqt, parse_dri, parse_sof, parse_sos,
-    AdobeColorTransform, AppData, CodingProcess, Component, Dimensions, EntropyCoding, FrameInfo,
-    IccChunk, ScanInfo,
+    skip_segment, AdobeColorTransform, AppData, CodingProcess, Component, Dimensions,
+    EntropyCoding, FrameInfo, IccChunk, ScanInfo,
 };
 use crate::decode::read_u8;
 use crate::decode::upsampler::Upsampler;
@@ -68,6 +68,28 @@ impl PixelFormat {
             PixelFormat::CMYK32 => 4,
         }
     }
+}
+
+/// How the recovering decoder fills the undecodable rest of a damaged
+/// entropy-coded segment. See [`Decoder::set_concealment`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Concealment {
+    /// libjpeg-turbo's: the rest of the segment is left as zero coefficients,
+    /// uniform mid-grey in a sequential image (or unchanged from earlier
+    /// scans in a progressive one).
+    #[default]
+    Grey,
+    /// Each block of the rest of the segment is flat, at the DC value its
+    /// component last decoded before the data ran out: the colour of the
+    /// last good block instead of mid-grey, as a decoder that carries its DC
+    /// predictor on through the missing data shows it. Not what libjpeg-turbo
+    /// outputs. It helps most where the missing part continues the colours
+    /// above it (a stray marker inside a flat area: Freehold's `030-flip4`,
+    /// 20.6 dB grey, 36.5 dB carried) and can be worse than grey where it does
+    /// not, so it is opt-in. Only Huffman-coded DCT scans are affected:
+    /// arithmetic-coded and lossless ones fill as `Grey` does.
+    CarryDc,
 }
 
 /// Represents metadata of an image.
@@ -207,6 +229,10 @@ pub struct Decoder<R> {
 
     /// Decode on the calling thread only. See [`set_single_threaded`].
     single_threaded: bool,
+
+    /// How a damaged segment's undecodable remainder is filled. See
+    /// [`set_concealment`](Self::set_concealment).
+    concealment: Concealment,
 
     /// Output-plane allocations handed back by a previous decode.
     plane_pool: Vec<Vec<u8>>,
@@ -351,6 +377,7 @@ impl<R: Source> Decoder<R> {
             conditioning: Conditioning::default(),
             latched_tables: [None, None, None, None],
             single_threaded: false,
+            concealment: Concealment::Grey,
             plane_pool: Vec::new(),
             warnings: Warnings::default(),
         }
@@ -367,10 +394,17 @@ impl<R: Source> Decoder<R> {
     ///   marker. A baseline image is complete down to the MCU the data ran
     ///   out in and uniform grey below; a progressive image shows every block
     ///   at the precision the scans that did arrive gave it.
+    ///   A stream cut right after its first scan header is all fill.
     /// - [`Warning::SegmentEndedEarly`], [`Warning::BadHuffmanCode`],
     ///   [`Warning::BadArithmeticCode`], [`Warning::RestartMarkerMismatch`],
-    ///   [`Warning::ExtraneousBytes`], [`Warning::MissingScan`]: damage inside
-    ///   the stream.
+    ///   [`Warning::ExtraneousBytes`], [`Warning::MissingScan`],
+    ///   [`Warning::InvalidCoefficient`]: damage inside the stream. How the
+    ///   undecodable part of a segment is filled is
+    ///   [`set_concealment`](Self::set_concealment)'s choice.
+    /// - [`Warning::InvalidScanParameters`], [`Warning::UnknownMarker`],
+    ///   [`Warning::DefaultHuffmanTable`]: damage in the headers, read past
+    ///   as libjpeg-turbo (or, for an unknown marker, zune-jpeg) reads past
+    ///   it.
     ///
     /// Arithmetic coding allows a segment to stop before its last MCU (the
     /// decoder supplies zero bytes), so a segment that a marker cuts short is
@@ -412,6 +446,20 @@ impl<R: Source> Decoder<R> {
     /// means the same as `Ok` with no warnings in the default mode.
     pub fn set_strict(&mut self, strict: bool) {
         self.warnings.strict = strict;
+    }
+
+    /// Choose how the recovering decoder fills the part of an entropy-coded
+    /// segment it cannot decode: what follows the end of its data, up to the
+    /// next restart marker or the end of the scan
+    /// ([`Warning::SegmentEndedEarly`]).
+    ///
+    /// The default, [`Concealment::Grey`], is libjpeg-turbo's. The choice
+    /// changes pixels only where that warning is raised: a complete,
+    /// well-formed stream decodes the same either way, and so does a bad
+    /// Huffman code, which both read as libjpeg-turbo does. Strict mode never
+    /// fills anything.
+    pub fn set_concealment(&mut self, concealment: Concealment) {
+        self.concealment = concealment;
     }
 
     /// Colour transform to use when decoding the image. App segments relating to colour transforms
@@ -817,7 +865,14 @@ impl<R: Source> Decoder<R> {
                     }
 
                     let frame = self.frame.clone().unwrap();
-                    let scan = or_end_of_image!(parse_sos(&mut self.reader, &frame));
+                    let (scan, repaired) = or_end_of_image!(parse_sos(
+                        &mut self.reader,
+                        &frame,
+                        !self.warnings.strict
+                    ));
+                    if repaired {
+                        self.warnings.raise(Warning::InvalidScanParameters)?;
+                    }
 
                     // Validate the scan's Huffman table references ONCE, here,
                     // rather than discovering a missing table three levels down
@@ -840,6 +895,39 @@ impl<R: Source> Decoder<R> {
                         let needs_dc = scan.spectral_selection.start == 0
                             && scan.successive_approximation_high == 0;
                         let needs_ac = scan.spectral_selection.end > 1;
+                        // A table no DHT defined, in slot 0 or 1: libjpeg-turbo
+                        // takes the Annex K.3 standard one (`jpeg_std_huff_table`
+                        // in jdhuff.c), which Motion-JPEG frames rely on. So
+                        // does the recovering decoder, and says so -- outside
+                        // an AVI1 Motion-JPEG stream the table was most likely
+                        // lost to damage (Freehold's `015-flip4`: a DHT marker
+                        // hit by a bit flip, its segment skipped as extraneous
+                        // bytes). Strict mode refuses, as before.
+                        if !self.warnings.strict || self.is_mjpeg {
+                            let dc: Vec<usize> = scan
+                                .dc_table_indices
+                                .iter()
+                                .copied()
+                                .filter(|&t| needs_dc && self.dc_huffman_tables[t].is_none())
+                                .collect();
+                            let ac: Vec<usize> = scan
+                                .ac_table_indices
+                                .iter()
+                                .copied()
+                                .filter(|&t| needs_ac && self.ac_huffman_tables[t].is_none())
+                                .collect();
+                            if dc.iter().chain(&ac).any(|&t| t <= 1) {
+                                fill_default_mjpeg_tables(
+                                    &dc,
+                                    &ac,
+                                    &mut self.dc_huffman_tables,
+                                    &mut self.ac_huffman_tables,
+                                );
+                                if !self.is_mjpeg {
+                                    self.warnings.raise(Warning::DefaultHuffmanTable)?;
+                                }
+                            }
+                        }
                         for i in 0..scan.component_indices.len() {
                             if needs_dc
                                 && self.dc_huffman_tables[scan.dc_table_indices[i]].is_none()
@@ -879,13 +967,17 @@ impl<R: Source> Decoder<R> {
                         ));
                     }
 
-                    // A first scan with no entropy-coded data at all: nothing
-                    // has been decoded and nothing would be -- the image would
-                    // be the fill alone. That is still a truncated stream with
-                    // nothing to show, and refusing it here keeps a bare
-                    // header from allocating the image it declares.
-                    // (libjpeg-turbo would output a uniform grey image.)
-                    if scans_processed == 0 && self.reader.at_end()? {
+                    // A first scan with no entropy-coded data at all: the
+                    // stream was cut right after the scan header. libjpeg-turbo
+                    // outputs the fill -- uniform grey -- with "premature end
+                    // of data segment" and "premature end of JPEG file", and in
+                    // recovering mode so does this decoder: the scan below
+                    // meets the end of the data at its first MCU and reports
+                    // exactly those two warnings. The image it allocates is
+                    // bounded by `decoding_buffer_size_limit` (checked above),
+                    // as it is for a stream with a single byte of data. Strict
+                    // mode refuses it here, before allocating anything.
+                    if self.warnings.strict && scans_processed == 0 && self.reader.at_end()? {
                         return Err(Error::UnexpectedEof);
                     }
 
@@ -1165,9 +1257,33 @@ impl<R: Source> Decoder<R> {
                     return Err(Error::Unsupported(UnsupportedFeature::DNL));
                 }
 
-                // Hierarchical mode markers
-                Marker::DHP | Marker::EXP => {
+                // Hierarchical mode markers. After a frame header that is not
+                // hierarchical (a hierarchical file opens with DHP, before any
+                // frame), one is a damaged byte of another marker, usually
+                // SOS: see the arm below.
+                Marker::DHP | Marker::EXP if self.frame.is_none() || self.warnings.strict => {
                     return Err(Error::Unsupported(UnsupportedFeature::Hierarchical))
+                }
+
+                // Markers no supported process defines. In recovering mode the
+                // segment is skipped by its declared length, as zune-jpeg does,
+                // and reported; whatever it displaced is then decoded or
+                // reported on its own terms (a lost table is an error, a lost
+                // scan header leaves its data as extraneous bytes).
+                // libjpeg-turbo refuses the image ("Unsupported marker type").
+                Marker::RES | Marker::JPGn(_) | Marker::JPG | Marker::DHP | Marker::EXP
+                    if !self.warnings.strict =>
+                {
+                    self.warnings.raise(Warning::UnknownMarker)?;
+                    or_end_of_image!(skip_segment(&mut self.reader, marker));
+                    continue;
+                }
+                // A parameterless marker no process uses: a byte of
+                // arithmetic-coded data that leaked out. libjpeg-turbo skips it
+                // silently; it is damage, so it is reported here.
+                Marker::TEM if !self.warnings.strict => {
+                    self.warnings.raise(Warning::UnknownMarker)?;
+                    continue;
                 }
 
                 // End of image
@@ -1605,7 +1721,8 @@ impl<R: Source> Decoder<R> {
 
         if self.is_mjpeg {
             fill_default_mjpeg_tables(
-                scan,
+                &scan.dc_table_indices,
+                &scan.ac_table_indices,
                 &mut self.dc_huffman_tables,
                 &mut self.ac_huffman_tables,
             );
@@ -1673,6 +1790,7 @@ impl<R: Source> Decoder<R> {
         let use_fused = fused_eligible;
         let mut dummy_block = [0i16; 64];
         let mut huffman = HuffmanDecoder::new(self.warnings.strict);
+        huffman.set_twelve_bit(frame.is_twelve_bit());
         let mut dc_predictors = [0i16; MAX_COMPONENTS];
         let mut mcus_left_until_restart = self.restart_interval;
         let mut expected_rst_num = 0;
@@ -1683,6 +1801,15 @@ impl<R: Source> Decoder<R> {
         // blocks are left zero instead -- uniform grey, as libjpeg-turbo
         // renders them -- or, in a progressive refinement, unchanged.
         let mut insufficient = false;
+        // `Concealment::CarryDc`: the DC predictors as they stood at the start
+        // of the current MCU (after the last MCU decoded wholly from real
+        // data), and the values the rest of a failed segment is filled with.
+        let carry_dc = self.concealment == Concealment::CarryDc;
+        let fills_dc = carry_dc
+            && scan.spectral_selection.start == 0
+            && scan.successive_approximation_high == 0;
+        let mut good_predictors = [0i16; MAX_COMPONENTS];
+        let mut fill_predictors = [0i16; MAX_COMPONENTS];
         // libjpeg's `last_good_iMCU_row`: the row of the last MCU that began
         // with data still to read. Smoothing a truncated progressive image
         // needs to know where this scan stopped.
@@ -1762,9 +1889,16 @@ impl<R: Source> Decoder<R> {
                 if huffman.ran_out() && !insufficient {
                     insufficient = true;
                     segment_ended_early(&mut self.warnings, &huffman)?;
+                    // The MCU that ran out was finished from zero bits: its
+                    // predictors are not to be trusted, those it started from
+                    // are.
+                    fill_predictors = good_predictors;
                 }
                 if !insufficient {
                     last_good_row = mcu_y;
+                    if carry_dc {
+                        good_predictors = dc_predictors;
+                    }
                 }
 
                 if self.restart_interval > 0 {
@@ -1819,17 +1953,97 @@ impl<R: Source> Decoder<R> {
                                 // Leave the block as it is: zero in a fresh row
                                 // buffer, untouched in progressive storage. The
                                 // fused path has no buffer, so hand the
-                                // transform an all-zero block itself.
+                                // transform an all-zero block itself. With
+                                // `CarryDc`, a scan that codes DC gives the
+                                // block its component's last good DC instead.
+                                let dc = if fills_dc {
+                                    fill_predictors[i] << scan.successive_approximation_low
+                                } else {
+                                    0
+                                };
+                                let by = (mcu_y * mcu_vertical_samples[i] + v_pos) as usize;
+                                let bx = (mcu_x * mcu_horizontal_samples[i] + h_pos) as usize;
                                 if fused {
-                                    let by = (mcu_y * mcu_vertical_samples[i] + v_pos) as usize;
-                                    let bx = (mcu_x * mcu_horizontal_samples[i] + h_pos) as usize;
-                                    fused_worker.as_mut().unwrap().fused_block_inner(
-                                        i,
-                                        by,
-                                        bx,
-                                        &[0i16; 64],
-                                        true,
-                                    );
+                                    let mut block = [0i16; 64];
+                                    block[0] = dc;
+                                    fused_worker
+                                        .as_mut()
+                                        .unwrap()
+                                        .fused_block_inner(i, by, bx, &block, true);
+                                } else if fills_dc && is_progressive {
+                                    let block = by * blocks_wide + bx;
+                                    self.coefficients[scan.component_indices[i]][block * 64] = dc;
+                                } else if fills_dc && finished[i] {
+                                    let row = if is_interleaved {
+                                        0
+                                    } else {
+                                        mcu_y % component.vertical_sampling_factor as u16
+                                    };
+                                    let block_y = (row * mcu_vertical_samples[i] + v_pos) as usize;
+                                    mcu_row_coefficients[i][(block_y * blocks_wide + bx) * 64] = dc;
+                                }
+                                continue;
+                            }
+                            if fills_dc
+                                && (huffman.at_marker()
+                                    || self.reader.buffered().len() < CAREFUL_TAIL)
+                            {
+                                // `CarryDc`, near the end of the segment's data
+                                // (or of the read buffer, which may be it):
+                                // decode symbol by symbol and stop where the
+                                // real bits do (see `decode_block_careful`).
+                                let mut block = [0i16; 64];
+                                let (wrote_ac, ran_out) = decode_block_careful(
+                                    &mut self.reader,
+                                    &mut block,
+                                    &mut huffman,
+                                    dc_table,
+                                    ac_table,
+                                    spectral_selection.clone(),
+                                    scan.successive_approximation_low,
+                                    &mut dc_predictors[i],
+                                )?;
+                                if ran_out {
+                                    insufficient = true;
+                                    fill_predictors = dc_predictors;
+                                    segment_ended_early(&mut self.warnings, &huffman)?;
+                                }
+                                let by = (mcu_y * mcu_vertical_samples[i] + v_pos) as usize;
+                                let bx = (mcu_x * mcu_horizontal_samples[i] + h_pos) as usize;
+                                if fused {
+                                    fused_worker
+                                        .as_mut()
+                                        .unwrap()
+                                        .fused_block_inner(i, by, bx, &block, !wrote_ac);
+                                } else if is_progressive {
+                                    // Coefficient storage: a DC-first scan
+                                    // writes the DC alone; a sequential scan
+                                    // the frame stores (12-bit, say) writes the
+                                    // block, which no scan has touched before,
+                                    // and its nonzero mask.
+                                    let b = by * blocks_wide + bx;
+                                    let c = scan.component_indices[i];
+                                    if spectral_selection.end > 1 {
+                                        self.coefficients[c][b * 64..b * 64 + 64]
+                                            .copy_from_slice(&block);
+                                        let mut mask = 0u64;
+                                        for zz in 1..64 {
+                                            let v = block[UNZIGZAG[zz] as usize & 63];
+                                            mask |= u64::from(v != 0) << zz;
+                                        }
+                                        self.nonzero[c][b] = mask;
+                                    } else {
+                                        self.coefficients[c][b * 64] = block[0];
+                                    }
+                                } else if finished[i] {
+                                    let row = if is_interleaved {
+                                        0
+                                    } else {
+                                        mcu_y % component.vertical_sampling_factor as u16
+                                    };
+                                    let block_y = (row * mcu_vertical_samples[i] + v_pos) as usize;
+                                    let o = (block_y * blocks_wide + bx) * 64;
+                                    mcu_row_coefficients[i][o..o + 64].copy_from_slice(&block);
                                 }
                                 continue;
                             }
@@ -2076,6 +2290,9 @@ impl<R: Source> Decoder<R> {
         let marker = self.skip_stray_markers(marker)?;
         if huffman.saw_bad_code() {
             self.warnings.raise(Warning::BadHuffmanCode)?;
+        }
+        if huffman.saw_invalid_value() {
+            self.warnings.raise(Warning::InvalidCoefficient)?;
         }
         if huffman.hit_end_of_data() {
             self.warnings.raise(Warning::Truncated)?;
@@ -2335,7 +2552,12 @@ fn decode_block<R: Source, T: Track>(
                     // reads any category its table check admits, up to 15, so
                     // a damaged stream is not refused for one; the difference
                     // wraps like every other DC overflow does.
-                    1..=15 => huffman.receive_extend(reader, value)?,
+                    1..=15 => {
+                        if value > huffman.max_dc_category() {
+                            huffman.invalid_value();
+                        }
+                        huffman.receive_extend(reader, value)?
+                    }
                     _ => {
                         // Section F.1.2.1.1
                         // Table F.1
@@ -2407,6 +2629,7 @@ fn decode_block<R: Source, T: Track>(
                     if index >= spectral_selection.end {
                         // A run past the end of the band: only corrupt data does
                         // this. See `overrun_position`.
+                        huffman.invalid_value();
                         let v = value << successive_approximation_low;
                         coefficients[overrun_position(index)] = v;
                         track.write(cmp::min(index, 63), v);
@@ -2427,7 +2650,27 @@ fn decode_block<R: Source, T: Track>(
 
                     if s == 0 {
                         match r {
-                            15 => index += 16, // Run length of 16 zero coefficients.
+                            // Run length of 16 zero coefficients. One that
+                            // ends past the band is what the fast path reports
+                            // as a run past the end.
+                            15 => {
+                                index += 16;
+                                if index > spectral_selection.end {
+                                    huffman.invalid_value();
+                                }
+                            }
+                            // An EOBn symbol (0x10..=0xE0) belongs to
+                            // progressive AC scans only. A sequential scan
+                            // (the one kind that codes DC and AC together)
+                            // has none in a valid stream; libjpeg-turbo's
+                            // `decode_mcu` reads one as a plain end of block,
+                            // with no run bits, and so does this -- reading
+                            // it as an EOB run instead skipped the blocks
+                            // after it (a DHT with one damaged symbol value).
+                            1..=14 if spectral_selection.start == 0 => {
+                                huffman.invalid_value();
+                                break 'ac;
+                            }
                             _ => {
                                 *eob_run = (1 << r) - 1;
 
@@ -2440,8 +2683,12 @@ fn decode_block<R: Source, T: Track>(
                         }
                     } else {
                         index += r;
+                        if s > huffman.max_ac_category() {
+                            huffman.invalid_value();
+                        }
 
                         if index >= spectral_selection.end {
+                            huffman.invalid_value();
                             let v =
                                 huffman.receive_extend(reader, s)? << successive_approximation_low;
                             coefficients[overrun_position(index)] = v;
@@ -2487,6 +2734,118 @@ fn overrun_position(index: u8) -> usize {
 fn band_mask(start: u8, end: u8) -> u64 {
     let below_end = if end >= 64 { !0 } else { (1u64 << end) - 1 };
     below_end & (!0u64 << start)
+}
+
+/// Within this many buffered bytes of the end of the read buffer, a
+/// `Concealment::CarryDc` scan decodes with `decode_block_careful`: no block
+/// can take more (64 codes of at most 16 + 15 bits is 248 bytes, 496 if every
+/// byte is stuffed), so the data cannot end inside a block that the fast path
+/// decodes. Away from
+/// the end of the data this costs speed only, never pixels: while the real
+/// bits last, both decode the same.
+const CAREFUL_TAIL: usize = 512;
+
+/// `decode_block` for `Concealment::CarryDc` once the bit reader has met the
+/// end of the segment's data: the same symbols from the same bits, but each
+/// one checked for having reached into the zero fill. The first that did ends
+/// the block as an end-of-block would, so the block keeps what the real data
+/// gave it -- its DC and leading AC coefficients -- instead of coefficients
+/// decoded from zero bits; if the DC itself was not all there, the block takes
+/// the last good DC. Returns whether an AC coefficient was written and whether
+/// the data ran out in this block. Only for scans that code DC first (a
+/// sequential scan, or a progressive DC-first one, `Ah` = 0); while the real
+/// bits last it decodes exactly what `decode_block` does.
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn decode_block_careful<R: Source>(
+    reader: &mut crate::decode::Buffered<R>,
+    coefficients: &mut [i16; 64],
+    huffman: &mut HuffmanDecoder,
+    dc_table: Option<&HuffmanTable>,
+    ac_table: Option<&HuffmanTable>,
+    spectral_selection: Range<u8>,
+    successive_approximation_low: u8,
+    dc_predictor: &mut i16,
+) -> Result<(bool, bool)> {
+    debug_assert_eq!(spectral_selection.start, 0);
+    let dc_table = dc_table.ok_or_else(|| {
+        Error::Format("scan codes DC coefficients but defines no DC Huffman table".to_owned())
+    })?;
+    let value = huffman.decode(reader, dc_table)?;
+    let diff = match value {
+        0 => 0,
+        1..=15 => {
+            if value > huffman.max_dc_category() {
+                huffman.invalid_value();
+            }
+            huffman.receive_extend(reader, value)?
+        }
+        _ => {
+            return Err(Error::Format(
+                "invalid DC difference magnitude category".to_owned(),
+            ))
+        }
+    };
+    if huffman.ran_out() {
+        coefficients[0] = *dc_predictor << successive_approximation_low;
+        return Ok((false, true));
+    }
+    *dc_predictor = dc_predictor.wrapping_add(diff);
+    coefficients[0] = *dc_predictor << successive_approximation_low;
+
+    let mut wrote_ac = false;
+    let mut index = 1u8;
+    if index >= spectral_selection.end {
+        return Ok((false, false));
+    }
+    let ac_table = ac_table.ok_or_else(|| {
+        Error::Format("scan codes AC coefficients but defines no AC Huffman table".to_owned())
+    })?;
+    while index < spectral_selection.end {
+        let byte = huffman.decode(reader, ac_table)?;
+        if huffman.ran_out() {
+            return Ok((wrote_ac, true));
+        }
+        let r = byte >> 4;
+        let s = byte & 0x0f;
+        if s == 0 {
+            match r {
+                15 => {
+                    index += 16;
+                    if index > spectral_selection.end {
+                        huffman.invalid_value();
+                    }
+                }
+                0 => break,
+                // An EOB run in a sequential scan: a plain end of block, as
+                // in `decode_block`.
+                _ => {
+                    huffman.invalid_value();
+                    break;
+                }
+            }
+            continue;
+        }
+        index += r;
+        if s > huffman.max_ac_category() {
+            huffman.invalid_value();
+        }
+        let v = huffman.receive_extend(reader, s)?;
+        if huffman.ran_out() {
+            return Ok((wrote_ac, true));
+        }
+        let v = v << successive_approximation_low;
+        if index >= spectral_selection.end {
+            huffman.invalid_value();
+            coefficients[overrun_position(index)] = v;
+            wrote_ac = true;
+            break;
+        }
+        coefficients[UNZIGZAG[index as usize & 63] as usize & 63] = v;
+        wrote_ac = true;
+        index += 1;
+    }
+    Ok((wrote_ac, huffman.ran_out()))
 }
 
 #[allow(clippy::too_many_arguments)]

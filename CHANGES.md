@@ -6,6 +6,49 @@ upstream possible.
 
 ## Unreleased
 
+- **The recovering decoder opens every damaged file of Freehold's
+  migration corpora that zune-jpeg opened.** Default (non-strict) mode only;
+  strict mode refuses all of them, as before, and complete well-formed
+  files decode byte-identically. Each repair is a warning:
+  - A sequential scan whose Ss/Se/Ah/Al are not 0/63/0/0 is decoded as if
+    they were, as libjpeg-turbo does (`JWRN_NOT_SEQUENTIAL`):
+    `Warning::InvalidScanParameters`. It used to be refused ("spectral
+    selection is not allowed in non-progressive scan").
+  - A marker segment no supported process defines (RESn, JPGn, JPG, a DHP
+    or EXP after a non-hierarchical frame header, a stray TEM) is skipped
+    by its declared length, as zune-jpeg does: `Warning::UnknownMarker`.
+    These are damaged bytes of known markers (`FF DB` -> `FF 9B`, APP0 ->
+    JPG0, SOS -> DHP). libjpeg-turbo refuses them ("Unsupported marker
+    type"). A hierarchical file, which opens with DHP, is still
+    `Unsupported(Hierarchical)`.
+  - A stream cut right after its first scan header is the fill (uniform
+    grey) with `Truncated` and `SegmentEndedEarly`, as libjpeg-turbo
+    outputs it. It used to be `Error::UnexpectedEof`. The image it
+    allocates is bounded by `set_max_decoding_buffer_size`, as for a stream
+    with one byte of scan data; strict mode still refuses it before
+    allocating anything.
+  - An EOB-run symbol (0x10..=0xE0) in a sequential scan is a plain end of
+    block, as in libjpeg-turbo's sequential decoder. It used to be read as a
+    progressive EOB run, which skipped the following blocks: a DHT with one
+    damaged symbol value turned a picture libjpeg-turbo shows intact into
+    noise.
+  - A scan that names a Huffman table no DHT defined (slot 0 or 1) uses the
+    Annex K.3 standard table, as libjpeg-turbo does (`jpeg_std_huff_table`;
+    Motion-JPEG frames rely on it): `Warning::DefaultHuffmanTable`, except
+    in an AVI1 Motion-JPEG stream. A DHT marker hit by a bit flip loses its
+    segment this way. It used to be refused.
+  - A value the precision does not allow in the entropy-coded data (a DC
+    category above 11, an AC category above 10, for 8-bit samples; a run
+    past the end of the block; an EOB run in a sequential scan) is decoded
+    as before, as libjpeg-turbo decodes it, and now reported:
+    `Warning::InvalidCoefficient`. These were the damaged files that
+    decoded `Ok` with no warning (Grid's `026-flip5`, `037-flip5`).
+- **`Decoder::set_concealment(Concealment::CarryDc)`** (new, opt-in): the
+  rest of a segment whose data ran out is filled flat at each component's
+  last good DC instead of mid-grey. The default, `Concealment::Grey`, is
+  libjpeg-turbo's fill and unchanged.
+- How it was measured, and what each class looked like, is in the PR.
+
 - **Decoding now gives the same pixels on every CPU. On x86 the default
   output changes: it now equals the scalar build and every other platform,
   and differs from 0.4.15 by up to ±3 per sample.** Until now the SSSE3 and

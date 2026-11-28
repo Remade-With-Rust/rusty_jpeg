@@ -273,7 +273,9 @@ fn truncation_at_every_byte_offset_is_an_image_or_a_clean_error() {
                         if planar && *what == "grey lossless" {
                             continue;
                         }
-                        if len <= *first_data || (strict && !complete) {
+                        // A stream cut right after its first scan header is
+                        // an image (the fill), as in libjpeg-turbo.
+                        if len < *first_data || (strict && !complete) {
                             assert!(
                                 matches!(result, Err(Error::UnexpectedEof)),
                                 "{at}: {result:?}"
@@ -294,10 +296,12 @@ fn truncation_at_every_byte_offset_is_an_image_or_a_clean_error() {
     }
 }
 
-/// A header that declares the largest image JPEG can, and then nothing: an
-/// error, at once, without the image being allocated (this test would need
-/// 12 GB otherwise). With some scan data the stream is decodable, so there the
-/// caller's own limit is what refuses it -- before any plane is sized.
+/// A header that declares the largest image JPEG can, and then nothing. Strict
+/// mode refuses it at once, without the image being allocated (this test
+/// would need 12 GB otherwise). The recovering decoder outputs such a stream
+/// as libjpeg-turbo does (the fill), so there, as for a stream with any scan
+/// data at all, the caller's own limit is what refuses it -- before any
+/// plane is sized.
 #[test]
 fn bare_header_does_not_allocate_the_image_it_declares() {
     for sof in [0xC0u8, 0xC2, 0xC3] {
@@ -311,22 +315,26 @@ fn bare_header_does_not_allocate_the_image_it_declares() {
         for single in [true, false] {
             let mut d = Decoder::new(&data[..]);
             d.set_single_threaded(single);
+            d.set_strict(true);
             assert!(
                 matches!(d.decode(), Err(Error::UnexpectedEof)),
                 "SOF{sof:x}"
             );
             let mut d = Decoder::new(&data[..]);
             d.set_single_threaded(single);
+            d.set_strict(true);
             assert!(matches!(d.decode_planar(), Err(Error::UnexpectedEof)));
         }
 
         let mut with_data = data.clone();
         with_data.extend_from_slice(&[0x12, 0x34, 0x56]);
-        let mut d = Decoder::new(&with_data[..]);
-        d.set_max_decoding_buffer_size(64 * 1024 * 1024);
-        match d.decode() {
-            Err(Error::Format(m)) => assert!(m.contains("exceeds maximum"), "{m}"),
-            other => panic!("SOF{sof:x}: {:?}", other.map(|px| px.len())),
+        for stream in [&data, &with_data] {
+            let mut d = Decoder::new(&stream[..]);
+            d.set_max_decoding_buffer_size(64 * 1024 * 1024);
+            match d.decode() {
+                Err(Error::Format(m)) => assert!(m.contains("exceeds maximum"), "{m}"),
+                other => panic!("SOF{sof:x}: {:?}", other.map(|px| px.len())),
+            }
         }
     }
 }

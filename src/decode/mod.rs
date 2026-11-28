@@ -7,7 +7,8 @@
 #![cfg_attr(feature = "platform_independent", forbid(unsafe_code))]
 
 pub use decoder::{
-    ColorTransform, Decoder, FrameHeader, ImageInfo, PixelFormat, PlanarComponent, PlanarImage,
+    ColorTransform, Concealment, Decoder, FrameHeader, ImageInfo, PixelFormat, PlanarComponent,
+    PlanarImage,
 };
 pub use error::{Error, UnsupportedFeature, Warning};
 pub use parser::CodingProcess;
