@@ -160,7 +160,7 @@ fn main() {
     let list = std::fs::read_to_string(&args[1]).expect("list");
     let pnm_dir = args.get(2).map(Path::new);
     let src_pnm_dir = args.get(3).map(Path::new);
-    println!("set\tfile\tnew\tnew_warn\tnew_db\tstrict\tbase\tbase_warn\tbase_db\tzune\tzune_db\tlj_db\tsame_as_base\tcarry\tcarry_warn\tcarry_db\tcarry_same");
+    println!("set\tfile\tnew\tnew_warn\tnew_db\tstrict\tbase\tbase_warn\tbase_db\tzune\tzune_db\tlj_db\tsame_as_base\tcarry\tcarry_warn\tcarry_db\tcarry_same\tpx_same");
     for line in list.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 2 {
@@ -207,6 +207,10 @@ fn main() {
             (Some(a), Some(b)) => (a.3 == b.3 && n.warnings == o.warnings).to_string(),
             _ => "-".into(),
         };
+        let px_same = match (&n.pixels, &o.pixels) {
+            (Some(a), Some(b)) => (a.3 == b.3).to_string(),
+            _ => (n.status == o.status).to_string(),
+        };
         let carry_same = match (&n.pixels, &c.pixels) {
             (Some(a), Some(b)) => (a.3 == b.3).to_string(),
             _ => "-".into(),
@@ -237,7 +241,7 @@ fn main() {
                 .replace(['\t', '\n', '\r'], " ")
         };
         println!(
-            "{set}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{same}\t{}\t{}\t{}\t{carry_same}",
+            "{set}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{same}\t{}\t{}\t{}\t{carry_same}\t{px_same}",
             Path::new(path).file_name().unwrap().to_string_lossy(),
             short(&n.status),
             n.warnings,

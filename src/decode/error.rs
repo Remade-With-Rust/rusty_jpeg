@@ -78,9 +78,11 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Warning {
-    /// The data ended before the end-of-image marker: a download cut short, a
-    /// crashed write. The image is decoded as if an EOI followed the last
-    /// byte, and whatever was not reached is filled (see
+    /// The data ended before the image was complete: a download cut short, a
+    /// crashed write. (Data that ends after a complete image, missing only
+    /// its end-of-image marker, is [`Warning::MissingEoi`] since 0.5.2.) The
+    /// image is decoded as if an EOI followed the last byte, and whatever was
+    /// not reached is filled (see
     /// [`Decoder::warnings`](crate::decode::Decoder::warnings) for how).
     /// libjpeg-turbo: "Premature end of JPEG file".
     Truncated,
@@ -139,6 +141,89 @@ pub enum Warning {
     /// tables). Outside an AVI1 Motion-JPEG stream, where it is not reported,
     /// the table was most likely lost to damage.
     DefaultHuffmanTable,
+    /// The data ended after the image was complete: every scan the image
+    /// needs was decoded in full from real data, and only what follows it --
+    /// the end-of-image marker, perhaps trailing segments -- is missing. Every
+    /// pixel is decoded. Raised in place of [`Warning::Truncated`], which
+    /// libjpeg-turbo reports for this too ("Premature end of JPEG file"), and
+    /// an error ([`Error::UnexpectedEof`]) in strict mode, as before. An
+    /// arithmetic-coded image, whose decoder cannot tell the end of its data
+    /// from coded zeros, still reports `Truncated`.
+    MissingEoi,
+}
+
+/// What a [`Warning`] says about the pixels a decode returned. See
+/// [`Warning::class`].
+///
+/// The three classes and the warnings in each:
+///
+/// | class | meaning | warnings |
+/// |---|---|---|
+/// | [`Concealed`](Self::Concealed) | some pixels are stand-ins, not decoded from coded data | `Truncated`, `SegmentEndedEarly`, `BadHuffmanCode`, `BadArithmeticCode`, `RestartMarkerMismatch`, `MissingScan` |
+/// | [`Damaged`](Self::Damaged) | every pixel is decoded from coded data, but data or a table it was decoded with is known to be damaged or substituted, so pixels may be wrong | `InvalidCoefficient`, `DefaultHuffmanTable`, `UnknownMarker` |
+/// | [`Harmless`](Self::Harmless) | the stream broke the format, but nothing the pixels are decoded from was changed | `ExtraneousBytes`, `InvalidScanParameters`, `MissingEoi` |
+///
+/// [`Decoder::is_complete`](crate::decode::Decoder::is_complete) is false
+/// exactly when a `Concealed` warning was raised;
+/// [`Decoder::has_damage`](crate::decode::Decoder::has_damage) when a
+/// `Concealed` or `Damaged` one was. A warning kind added in a later version
+/// is classified when it is added; a caller that classifies kinds itself
+/// should treat one it does not know as `Concealed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WarningClass {
+    /// Some pixels did not come from coded data: the fill below a cut, the
+    /// rest of a segment whose data ran out, a symbol substituted for a bad
+    /// code (and what decodes out of step after it), a segment lost at a
+    /// restart boundary, a component with no scan.
+    Concealed,
+    /// Every pixel came from coded data, but that data is known to be damaged
+    /// (a value no valid stream holds), or was decoded with a table the stream
+    /// did not define (the standard one, in place of a lost DHT), or a marker
+    /// segment was lost (skipped as an unknown marker). The pixels may differ
+    /// from those of the undamaged file.
+    Damaged,
+    /// The stream is irregular, but nothing the pixels are decoded from was
+    /// changed: bytes between segments that belong to none (a scan's own data
+    /// is never counted here), scan header fields a sequential scan does not
+    /// use, a missing end-of-image marker. Every pixel is what an intact file
+    /// gives. (One limit, met only with damage: a progressive scan whose
+    /// marker was destroyed outright leaves nothing but stray bytes behind,
+    /// and its refinement is then missing without anything else to say so.)
+    Harmless,
+}
+
+impl Warning {
+    /// The class of this warning: whether pixels are stand-ins, decoded from
+    /// damaged data, or untouched. See [`WarningClass`] for the table.
+    pub fn class(&self) -> WarningClass {
+        // No wildcard: a new kind must be classified when it is added.
+        match self {
+            Warning::Truncated
+            | Warning::SegmentEndedEarly
+            | Warning::BadHuffmanCode
+            | Warning::BadArithmeticCode
+            | Warning::RestartMarkerMismatch
+            | Warning::MissingScan => WarningClass::Concealed,
+            Warning::InvalidCoefficient | Warning::DefaultHuffmanTable | Warning::UnknownMarker => {
+                WarningClass::Damaged
+            }
+            Warning::ExtraneousBytes | Warning::InvalidScanParameters | Warning::MissingEoi => {
+                WarningClass::Harmless
+            }
+        }
+    }
+
+    /// Whether some pixels are stand-ins, not decoded from coded data:
+    /// `class() == WarningClass::Concealed`.
+    pub fn conceals_pixels(&self) -> bool {
+        self.class() == WarningClass::Concealed
+    }
+
+    /// Whether the pixels may differ from those of the undamaged file: the
+    /// class is `Concealed` or `Damaged`.
+    pub fn may_alter_pixels(&self) -> bool {
+        self.class() != WarningClass::Harmless
+    }
 }
 
 impl Warning {
@@ -147,7 +232,7 @@ impl Warning {
     /// one, so a receiver can still tell "more data may come" from "corrupt".
     pub(crate) fn into_error(self) -> Error {
         match self {
-            Warning::Truncated => Error::UnexpectedEof,
+            Warning::Truncated | Warning::MissingEoi => Error::UnexpectedEof,
             Warning::BadHuffmanCode => Error::Format("failed to decode huffman code".into()),
             other => Error::Format(alloc::format!("{}", other)),
         }
@@ -168,6 +253,7 @@ impl fmt::Display for Warning {
             Warning::UnknownMarker => "unsupported marker segment skipped",
             Warning::InvalidCoefficient => "coefficient out of range for the sample precision",
             Warning::DefaultHuffmanTable => "undefined Huffman table replaced by the standard one",
+            Warning::MissingEoi => "end-of-image marker missing after a complete image",
         })
     }
 }

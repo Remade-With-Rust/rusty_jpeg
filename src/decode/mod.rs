@@ -10,7 +10,7 @@ pub use decoder::{
     ColorTransform, Concealment, Decoder, FrameHeader, ImageInfo, PixelFormat, PlanarComponent,
     PlanarImage,
 };
-pub use error::{Error, UnsupportedFeature, Warning};
+pub use error::{Error, UnsupportedFeature, Warning, WarningClass};
 pub use parser::CodingProcess;
 
 use alloc::boxed::Box;

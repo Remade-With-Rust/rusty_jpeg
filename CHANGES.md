@@ -6,6 +6,24 @@ upstream possible.
 
 ## Unreleased
 
+- **Warning classes.** `Warning::class()` puts every kind in one of three
+  classes, and `Decoder::is_complete()` / `has_damage()` sum up a decode:
+  - `Concealed` (`is_complete()` false): some pixels are stand-ins --
+    `Truncated`, `SegmentEndedEarly`, `BadHuffmanCode`, `BadArithmeticCode`,
+    `RestartMarkerMismatch`, `MissingScan`.
+  - `Damaged` (`has_damage()` true): every pixel decoded from coded data,
+    but that data or a table it used is known damaged or substituted --
+    `InvalidCoefficient`, `DefaultHuffmanTable`, `UnknownMarker`.
+  - `Harmless`: irregular stream, pixels untouched -- `ExtraneousBytes`,
+    `InvalidScanParameters`, `MissingEoi`.
+- **`Warning::MissingEoi`**, split off `Truncated`: the data ended after
+  every scan the image needs was decoded in full from real data (per
+  component, every coefficient coded to full precision). A file missing only
+  its `FF D9` is complete and says so; `is_truncated()` is false for it.
+  Arithmetic-coded images still report `Truncated` (their decoder cannot
+  tell the end of the data from coded zeros). Strict mode still refuses
+  it with `Error::UnexpectedEof`. Pixels are unchanged.
+
 - **The recovering decoder opens every damaged file of Freehold's
   migration corpora that zune-jpeg opened.** Default (non-strict) mode only;
   strict mode refuses all of them, as before, and complete well-formed
