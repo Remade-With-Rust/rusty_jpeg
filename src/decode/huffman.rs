@@ -1,6 +1,5 @@
 use crate::decode::error::{Error, Result};
 use crate::decode::marker::Marker;
-use crate::decode::parser::ScanInfo;
 use crate::decode::Source;
 use alloc::borrow::ToOwned;
 use alloc::vec;
@@ -44,6 +43,14 @@ pub struct HuffmanDecoder {
     eof: bool,
     /// A bit sequence that is no code of its table was read as symbol 0.
     bad_code: bool,
+    /// A value no valid stream of the frame's precision holds was decoded
+    /// (see `invalid_value`).
+    invalid: bool,
+    /// The largest magnitude category a DCT coefficient of the frame's
+    /// precision can have: 11 for 8-bit samples (Table F.1's DC limit; an
+    /// AC coefficient stops at 10), 15 for 12-bit. 16, never exceeded, where
+    /// nothing is checked (lossless, arithmetic).
+    max_category: u8,
 }
 
 impl HuffmanDecoder {
@@ -56,6 +63,8 @@ impl HuffmanDecoder {
             strict,
             eof: false,
             bad_code: false,
+            invalid: false,
+            max_category: 16,
         }
     }
 
@@ -245,6 +254,11 @@ impl HuffmanDecoder {
         count: u8,
     ) -> Result<i16> {
         crate::prof::bump(crate::prof::Count::DecReceiveExtend, 1);
+        // Every category too wide for the lookup tables comes through here,
+        // so this one test sees them all, off the symbol loops.
+        if count > self.max_category {
+            self.invalid_value();
+        }
         let value = self.get_bits(reader, count)?;
         Ok(extend(value, count))
     }
@@ -265,6 +279,42 @@ impl HuffmanDecoder {
         }
         self.bad_code = true;
         Ok(())
+    }
+
+    /// The scan codes DCT coefficients of 12-bit samples (`true`) or 8-bit
+    /// ones: from here on a magnitude category above what they allow is
+    /// reported (`invalid_value`). A DC difference has at most 11 bits for
+    /// 8-bit samples (Table F.1), 15 for 12-bit; an AC coefficient one fewer,
+    /// which this does not tell apart: an 8-bit AC category of exactly 11
+    /// passes.
+    pub fn set_twelve_bit(&mut self, twelve_bit: bool) {
+        self.max_category = if twelve_bit { 15 } else { 11 };
+    }
+
+    /// The largest valid DC difference magnitude category.
+    #[inline]
+    pub fn max_dc_category(&self) -> u8 {
+        self.max_category
+    }
+
+    /// The largest valid AC coefficient magnitude category.
+    #[inline]
+    pub fn max_ac_category(&self) -> u8 {
+        self.max_category - 1
+    }
+
+    /// A value no valid stream holds was decoded as read: a magnitude
+    /// category above the precision's, or a run past the end of the block.
+    /// libjpeg-turbo decodes it the same way without a word; it is reported
+    /// (`Warning::InvalidCoefficient`) because it is proof of damage.
+    #[cold]
+    pub fn invalid_value(&mut self) {
+        self.invalid = true;
+    }
+
+    /// Whether `invalid_value` was called in this scan.
+    pub fn saw_invalid_value(&self) -> bool {
+        self.invalid
     }
 
     /// Whether the data source ended inside this scan (see `eof`).
@@ -308,6 +358,14 @@ impl HuffmanDecoder {
     #[inline]
     pub fn ran_out(&self) -> bool {
         self.fill_bits > u32::from(self.num_bits)
+    }
+
+    /// Whether the bit reader has met the marker (or the end of the data)
+    /// that ends the segment: every real bit the segment has left is then in
+    /// the accumulator, and any further bit is zero fill.
+    #[inline]
+    pub fn at_marker(&self) -> bool {
+        self.marker.is_some()
     }
 
     /// Take the marker the bit reader has already run into, WITHOUT reading
@@ -671,13 +729,14 @@ fn derive_huffman_codes(bits: &[u8; 16]) -> Result<(Vec<u16>, Vec<u8>)> {
 //  segment to them, or else the decoder won't have any idea how to decompress the data.
 //  The exact table necessary is given in the OpenDML spec.""
 pub fn fill_default_mjpeg_tables(
-    scan: &ScanInfo,
+    dc_table_indices: &[usize],
+    ac_table_indices: &[usize],
     dc_huffman_tables: &mut [Option<HuffmanTable>],
     ac_huffman_tables: &mut [Option<HuffmanTable>],
 ) {
     // Section K.3.3
 
-    if dc_huffman_tables[0].is_none() && scan.dc_table_indices.contains(&0) {
+    if dc_huffman_tables[0].is_none() && dc_table_indices.contains(&0) {
         // Table K.3
         dc_huffman_tables[0] = Some(
             HuffmanTable::new(
@@ -693,7 +752,7 @@ pub fn fill_default_mjpeg_tables(
             .unwrap(),
         );
     }
-    if dc_huffman_tables[1].is_none() && scan.dc_table_indices.contains(&1) {
+    if dc_huffman_tables[1].is_none() && dc_table_indices.contains(&1) {
         // Table K.4
         dc_huffman_tables[1] = Some(
             HuffmanTable::new(
@@ -709,7 +768,7 @@ pub fn fill_default_mjpeg_tables(
             .unwrap(),
         );
     }
-    if ac_huffman_tables[0].is_none() && scan.ac_table_indices.contains(&0) {
+    if ac_huffman_tables[0].is_none() && ac_table_indices.contains(&0) {
         // Table K.5
         ac_huffman_tables[0] = Some(
             HuffmanTable::new(
@@ -737,7 +796,7 @@ pub fn fill_default_mjpeg_tables(
             .unwrap(),
         );
     }
-    if ac_huffman_tables[1].is_none() && scan.ac_table_indices.contains(&1) {
+    if ac_huffman_tables[1].is_none() && ac_table_indices.contains(&1) {
         // Table K.6
         ac_huffman_tables[1] = Some(
             HuffmanTable::new(

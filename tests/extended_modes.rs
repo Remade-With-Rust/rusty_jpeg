@@ -259,15 +259,16 @@ fn truncation_anywhere() {
         let header = 2 + usize::from(bytes[first_scan + 3]);
         for cut in 0..bytes.len() {
             match decode(&bytes[..cut]) {
-                // Anything with scan data decodes to a full image and says
-                // what is wrong with it.
+                // Anything with a whole scan header decodes to a full image
+                // and says what is wrong with it -- a stream cut right after
+                // the header too, as libjpeg-turbo outputs one.
                 Ok((out, warnings)) => {
                     assert_eq!(out.len(), whole, "{name} cut at {cut}");
                     assert!(warnings.contains(&Warning::Truncated), "{name} {cut}");
-                    assert!(cut > first_scan + header, "{name} {cut}");
+                    assert!(cut >= first_scan + header, "{name} {cut}");
                 }
                 Err(Error::UnexpectedEof) => {
-                    assert!(cut <= first_scan + header, "{name} cut at {cut}")
+                    assert!(cut < first_scan + header, "{name} cut at {cut}")
                 }
                 Err(error) => panic!("{name} cut at {cut}: {error}"),
             }

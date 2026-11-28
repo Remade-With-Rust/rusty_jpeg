@@ -14,6 +14,17 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+### Added
+
+- *(decode)* `Concealment` and `Decoder::set_concealment`: `CarryDc` fills the rest of a segment that ran out of data with each component's last good DC instead of libjpeg-turbo's mid-grey (opt-in; the default is unchanged).
+- *(decode)* `Warning::InvalidScanParameters`, `Warning::UnknownMarker`, `Warning::InvalidCoefficient`, `Warning::DefaultHuffmanTable`.
+
+### Fixed
+
+- *(decode)* recovering mode opens damaged files it refused and zune-jpeg opened: a sequential scan with a spectral selection (read as 0..63, as libjpeg-turbo does), a reserved or hierarchical marker segment after the frame header (skipped by its length), a stream cut right after its first scan header (grey fill, as libjpeg-turbo), a scan naming a Huffman table no DHT defined (the standard table, as libjpeg-turbo). Strict mode refuses all of them, as before.
+- *(decode)* an EOB-run symbol in a sequential scan is a plain end of block, as in libjpeg-turbo; it used to skip the following blocks.
+- *(decode)* damaged entropy data that decoded `Ok` with no warning (an out-of-range DC or AC category, a run past the end of the block) now raises `Warning::InvalidCoefficient`.
+
 ## [0.5.0](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.4.15...v0.5.0) - 2026-11-28
 
 ### Changed

@@ -206,8 +206,14 @@ for warning in decoder.warnings() {      // empty for a complete, well-formed fi
 `decoder.set_strict(true)` refuses such a file instead: a truncated one with
 `Error::UnexpectedEof` (so a frame receiver can still drop it and
 resynchronise), any other damage with `Error::Format`. A file that ends before
-its first scan has any data is an error in both modes — there is nothing to
-show. `set_max_decoding_buffer_size` bounds what a header may make the decoder
+its first scan header is complete is an error in both modes — there is nothing
+to show; one cut right after that header is the fill, as libjpeg-turbo shows
+it. Damaged headers are read past where libjpeg-turbo reads past them (a
+sequential scan's spectral selection) or, where it refuses and zune-jpeg does
+not, the way zune-jpeg does (a reserved marker segment is skipped), each with
+its warning. `set_concealment(Concealment::CarryDc)` fills a segment whose
+data ran out with its last good colours instead of grey.
+`set_max_decoding_buffer_size` bounds what a header may make the decoder
 allocate, and is checked before the first scan is decoded.
 
 How close that is to libjpeg-turbo

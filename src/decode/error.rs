@@ -114,6 +114,31 @@ pub enum Warning {
     /// marker (or the end of the scan). libjpeg-turbo: "Corrupt JPEG data: bad
     /// arithmetic code".
     BadArithmeticCode,
+    /// A sequential scan's header gave a spectral selection or successive
+    /// approximation (Ss, Se, Ah, Al) other than the 0, 63, 0, 0 a sequential
+    /// scan must have. The scan is decoded as if it had them, as libjpeg-turbo
+    /// does. libjpeg-turbo: "Invalid SOS parameters for sequential JPEG".
+    InvalidScanParameters,
+    /// A marker segment of a kind no baseline, extended, progressive or
+    /// lossless process uses (RESn, JPGn, or a hierarchical DHP/EXP after a
+    /// non-hierarchical frame header) was skipped by its declared length.
+    /// Such a marker is almost always a damaged byte of a known one.
+    /// libjpeg-turbo refuses the image instead ("Unsupported marker type");
+    /// zune-jpeg skips the segment, and so does this decoder.
+    UnknownMarker,
+    /// The entropy-coded data held a value no valid stream of the image's
+    /// precision can hold: a magnitude category above 11 (15 for 12-bit
+    /// samples), a run of zeros past the end of the block, or an end-of-band
+    /// run in a sequential scan. The value is decoded as read, as
+    /// libjpeg-turbo does (it does not warn): the data is damaged, and nothing
+    /// else would reveal it.
+    InvalidCoefficient,
+    /// A scan used a Huffman table (slot 0 or 1) that no DHT segment defined,
+    /// and the decoder used the standard table of Annex K.3 in its place, as
+    /// libjpeg-turbo does without a word (Motion-JPEG frames omit their
+    /// tables). Outside an AVI1 Motion-JPEG stream, where it is not reported,
+    /// the table was most likely lost to damage.
+    DefaultHuffmanTable,
 }
 
 impl Warning {
@@ -139,6 +164,10 @@ impl fmt::Display for Warning {
             Warning::RestartMarkerMismatch => "restart marker missing or out of sequence",
             Warning::ExtraneousBytes => "extraneous bytes before marker",
             Warning::MissingScan => "no scan data for a component",
+            Warning::InvalidScanParameters => "invalid SOS parameters for sequential JPEG",
+            Warning::UnknownMarker => "unsupported marker segment skipped",
+            Warning::InvalidCoefficient => "coefficient out of range for the sample precision",
+            Warning::DefaultHuffmanTable => "undefined Huffman table replaced by the standard one",
         })
     }
 }

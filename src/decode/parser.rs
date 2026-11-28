@@ -194,6 +194,13 @@ fn read_length<R: Source>(reader: &mut R, marker: Marker) -> Result<usize> {
     Ok(length - 2)
 }
 
+/// Skip a marker segment by its declared length (for a marker no supported
+/// process defines; see the decoder's marker loop).
+pub fn skip_segment<R: Source>(reader: &mut R, marker: Marker) -> Result<()> {
+    let length = read_length(reader, marker)?;
+    skip_bytes(reader, length)
+}
+
 fn skip_bytes<R: Source>(reader: &mut R, length: usize) -> Result<()> {
     let mut scratch = [0u8; 256];
     let mut left = length;
@@ -453,7 +460,17 @@ fn test_update_component_sizes() {
 }
 
 // Section B.2.3
-pub fn parse_sos<R: Source>(reader: &mut R, frame: &FrameInfo) -> Result<ScanInfo> {
+//
+// `lenient` (recovering mode) reads a sequential scan's Ss, Se, Ah and Al as
+// 0, 63, 0, 0 whatever they say, as libjpeg-turbo does (it only warns,
+// `JWRN_NOT_SEQUENTIAL` in jdhuff.c and jdarith.c: "there are some baseline
+// files out there with all zeroes in these bytes"); the second value returned
+// says whether they had to be. Strict mode refuses them, as before.
+pub fn parse_sos<R: Source>(
+    reader: &mut R,
+    frame: &FrameInfo,
+    lenient: bool,
+) -> Result<(ScanInfo, bool)> {
     let length = read_length(reader, SOS)?;
     if 0 == length {
         return Err(Error::Format("zero length in SOS".to_owned()));
@@ -552,7 +569,24 @@ pub fn parse_sos<R: Source>(reader: &mut R, frame: &FrameInfo) -> Result<ScanInf
     // The Differential Pulse-Mode prediction used (similar to png). Only utilized in Lossless
     // coding. Don't confuse with the JPEG-LS parameter coded using the same scan info portion.
     let predictor_selection;
-    let point_transform = successive_approximation_low;
+    let mut point_transform = successive_approximation_low;
+    let mut repaired = false;
+
+    let sequential_dct = !matches!(
+        frame.coding_process,
+        CodingProcess::DctProgressive | CodingProcess::Lossless
+    );
+    if lenient
+        && sequential_dct
+        && (spectral_selection_start != 0
+            || !matches!(spectral_selection_end, 0 | 63)
+            || successive_approximation_high != 0
+            || successive_approximation_low != 0)
+    {
+        // The sequential decoder never reads them; only the checks below do.
+        repaired = true;
+        point_transform = 0;
+    }
 
     if point_transform >= frame.precision {
         return Err(Error::Format(
@@ -622,6 +656,21 @@ pub fn parse_sos<R: Source>(reader: &mut R, frame: &FrameInfo) -> Result<ScanInf
                 )));
             }
         };
+    } else if repaired {
+        predictor_selection = Predictor::NoPrediction;
+        return Ok((
+            ScanInfo {
+                component_indices,
+                dc_table_indices,
+                ac_table_indices,
+                spectral_selection: Range { start: 0, end: 64 },
+                predictor_selection,
+                successive_approximation_high: 0,
+                successive_approximation_low: 0,
+                point_transform,
+            },
+            true,
+        ));
     } else {
         predictor_selection = Predictor::NoPrediction;
         if spectral_selection_end == 0 {
@@ -639,19 +688,22 @@ pub fn parse_sos<R: Source>(reader: &mut R, frame: &FrameInfo) -> Result<ScanInf
         }
     }
 
-    Ok(ScanInfo {
-        component_indices,
-        dc_table_indices,
-        ac_table_indices,
-        spectral_selection: Range {
-            start: spectral_selection_start,
-            end: spectral_selection_end + 1,
+    Ok((
+        ScanInfo {
+            component_indices,
+            dc_table_indices,
+            ac_table_indices,
+            spectral_selection: Range {
+                start: spectral_selection_start,
+                end: spectral_selection_end + 1,
+            },
+            predictor_selection,
+            successive_approximation_high,
+            successive_approximation_low,
+            point_transform,
         },
-        predictor_selection,
-        successive_approximation_high,
-        successive_approximation_low,
-        point_transform,
-    })
+        false,
+    ))
 }
 
 // Section B.2.4.1
