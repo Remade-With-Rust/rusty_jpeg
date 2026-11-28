@@ -127,9 +127,9 @@ pub enum Warning {
     /// zune-jpeg skips the segment, and so does this decoder.
     UnknownMarker,
     /// The entropy-coded data held a value no valid stream of the image's
-    /// precision can hold: a DC difference or AC coefficient magnitude
-    /// category above what the sample precision allows, or a run of zeros
-    /// past the end of the block. The value is decoded as read, as
+    /// precision can hold: a magnitude category above 11 (15 for 12-bit
+    /// samples), a run of zeros past the end of the block, or an end-of-band
+    /// run in a sequential scan. The value is decoded as read, as
     /// libjpeg-turbo does (it does not warn): the data is damaged, and nothing
     /// else would reveal it.
     InvalidCoefficient,

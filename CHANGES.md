@@ -37,8 +37,8 @@ upstream possible.
     Motion-JPEG frames rely on it): `Warning::DefaultHuffmanTable`, except
     in an AVI1 Motion-JPEG stream. A DHT marker hit by a bit flip loses its
     segment this way. It used to be refused.
-  - A value the precision does not allow in the entropy-coded data (a DC
-    category above 11, an AC category above 10, for 8-bit samples; a run
+  - A value the precision does not allow in the entropy-coded data (a
+    magnitude category above 11 for 8-bit samples, 15 for 12-bit; a run
     past the end of the block; an EOB run in a sequential scan) is decoded
     as before, as libjpeg-turbo decodes it, and now reported:
     `Warning::InvalidCoefficient`. These were the damaged files that
@@ -47,6 +47,12 @@ upstream possible.
   rest of a segment whose data ran out is filled flat at each component's
   last good DC instead of mid-grey. The default, `Concealment::Grey`, is
   libjpeg-turbo's fill and unchanged.
+- Default-path cost: none measured. `CarryDc` is a constant of the scan
+  loop (a second copy, taken only by scans that code DC first) and the
+  category test sits in `receive_extend`, which only categories too wide
+  for the lookup tables reach; callgrind on 1920x1200 files, 3 decodes,
+  0.5.0 -> this: baseline 4:2:0 173.33M -> 172.85M Ir, progressive
+  291.95M -> 289.30M, 4:4:4 with restarts 249.25M -> 248.03M.
 - How it was measured, and what each class looked like, is in the PR.
 
 - **Decoding now gives the same pixels on every CPU. On x86 the default

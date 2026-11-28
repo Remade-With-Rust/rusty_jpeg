@@ -1687,15 +1687,31 @@ impl<R: Source> Decoder<R> {
         // every progressive addition re-rolled the sequential loop's
         // registers (+0.7% Ir on a sequential 4:4:4 decode after the
         // `nonzero` refinement and the in-place row hand-off). With the
-        // process a constant, each copy carries only its own paths.
-        if frame.stores_coefficients() {
-            self.decode_scan_for::<true>(frame, scan, worker, finished)
-        } else {
-            self.decode_scan_for::<false>(frame, scan, worker, finished)
+        // process a constant, each copy carries only its own paths. The same
+        // for `Concealment::CarryDc`: its fill and careful decode sat in the
+        // shared block loop for +17.6% Ir in `decode_scan` (+1.8% for the
+        // whole decode of a 4:2:0 baseline file) with the default
+        // concealment, which never runs them. As a constant they cost the
+        // default path nothing.
+        //
+        // Only a scan that codes DC first has anything for `CarryDc` to do,
+        // so only such a scan takes the `CarryDc` copy. In that copy a stored
+        // (progressive or 12-bit) scan decodes every block with
+        // `decode_block_careful`, which leaves `decode_block::<&mut u64>` and
+        // the refinement decoder with the one call site each that lets them
+        // be inlined into the default copy, as they were before.
+        let carry = self.concealment == Concealment::CarryDc
+            && scan.spectral_selection.start == 0
+            && scan.successive_approximation_high == 0;
+        match (frame.stores_coefficients(), carry) {
+            (true, false) => self.decode_scan_for::<true, false>(frame, scan, worker, finished),
+            (false, false) => self.decode_scan_for::<false, false>(frame, scan, worker, finished),
+            (true, true) => self.decode_scan_for::<true, true>(frame, scan, worker, finished),
+            (false, true) => self.decode_scan_for::<false, true>(frame, scan, worker, finished),
         }
     }
 
-    fn decode_scan_for<const PROGRESSIVE: bool>(
+    fn decode_scan_for<const PROGRESSIVE: bool, const CARRY_DC: bool>(
         &mut self,
         frame: &FrameInfo,
         scan: &ScanInfo,
@@ -1804,10 +1820,9 @@ impl<R: Source> Decoder<R> {
         // `Concealment::CarryDc`: the DC predictors as they stood at the start
         // of the current MCU (after the last MCU decoded wholly from real
         // data), and the values the rest of a failed segment is filled with.
-        let carry_dc = self.concealment == Concealment::CarryDc;
-        let fills_dc = carry_dc
-            && scan.spectral_selection.start == 0
-            && scan.successive_approximation_high == 0;
+        let carry_dc = CARRY_DC;
+        // `decode_scan` takes this copy for scans that code DC first only.
+        let fills_dc = CARRY_DC;
         let mut good_predictors = [0i16; MAX_COMPONENTS];
         let mut fill_predictors = [0i16; MAX_COMPONENTS];
         // libjpeg's `last_good_iMCU_row`: the row of the last MCU that began
@@ -1985,7 +2000,8 @@ impl<R: Source> Decoder<R> {
                                 continue;
                             }
                             if fills_dc
-                                && (huffman.at_marker()
+                                && (PROGRESSIVE
+                                    || huffman.at_marker()
                                     || self.reader.buffered().len() < CAREFUL_TAIL)
                             {
                                 // `CarryDc`, near the end of the segment's data
@@ -2552,12 +2568,9 @@ fn decode_block<R: Source, T: Track>(
                     // reads any category its table check admits, up to 15, so
                     // a damaged stream is not refused for one; the difference
                     // wraps like every other DC overflow does.
-                    1..=15 => {
-                        if value > huffman.max_dc_category() {
-                            huffman.invalid_value();
-                        }
-                        huffman.receive_extend(reader, value)?
-                    }
+                    // Above 11 (Table F.1) only 12-bit samples are valid;
+                    // `receive_extend` reports any category too wide.
+                    1..=15 => huffman.receive_extend(reader, value)?,
                     _ => {
                         // Section F.1.2.1.1
                         // Table F.1
@@ -2667,7 +2680,7 @@ fn decode_block<R: Source, T: Track>(
                             // with no run bits, and so does this -- reading
                             // it as an EOB run instead skipped the blocks
                             // after it (a DHT with one damaged symbol value).
-                            1..=14 if spectral_selection.start == 0 => {
+                            1..=14 if T::SEQUENTIAL || spectral_selection.start == 0 => {
                                 huffman.invalid_value();
                                 break 'ac;
                             }
@@ -2683,9 +2696,6 @@ fn decode_block<R: Source, T: Track>(
                         }
                     } else {
                         index += r;
-                        if s > huffman.max_ac_category() {
-                            huffman.invalid_value();
-                        }
 
                         if index >= spectral_selection.end {
                             huffman.invalid_value();

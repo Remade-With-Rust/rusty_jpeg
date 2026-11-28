@@ -46,9 +46,11 @@ pub struct HuffmanDecoder {
     /// A value no valid stream of the frame's precision holds was decoded
     /// (see `invalid_value`).
     invalid: bool,
-    /// How far the frame's precision raises the largest valid magnitude
-    /// category above the 8-bit one: 0, or 4 for 12-bit samples.
-    extra_categories: u8,
+    /// The largest magnitude category a DCT coefficient of the frame's
+    /// precision can have: 11 for 8-bit samples (Table F.1's DC limit; an
+    /// AC coefficient stops at 10), 15 for 12-bit. 16, never exceeded, where
+    /// nothing is checked (lossless, arithmetic).
+    max_category: u8,
 }
 
 impl HuffmanDecoder {
@@ -62,7 +64,7 @@ impl HuffmanDecoder {
             eof: false,
             bad_code: false,
             invalid: false,
-            extra_categories: 0,
+            max_category: 16,
         }
     }
 
@@ -252,6 +254,11 @@ impl HuffmanDecoder {
         count: u8,
     ) -> Result<i16> {
         crate::prof::bump(crate::prof::Count::DecReceiveExtend, 1);
+        // Every category too wide for the lookup tables comes through here,
+        // so this one test sees them all, off the symbol loops.
+        if count > self.max_category {
+            self.invalid_value();
+        }
         let value = self.get_bits(reader, count)?;
         Ok(extend(value, count))
     }
@@ -274,23 +281,26 @@ impl HuffmanDecoder {
         Ok(())
     }
 
-    /// The scan codes 12-bit samples, whose DCT coefficients are four
-    /// magnitude categories wider (Tables F.1 and F.2 stop at 11 and 10 for
-    /// 8-bit samples).
+    /// The scan codes DCT coefficients of 12-bit samples (`true`) or 8-bit
+    /// ones: from here on a magnitude category above what they allow is
+    /// reported (`invalid_value`). A DC difference has at most 11 bits for
+    /// 8-bit samples (Table F.1), 15 for 12-bit; an AC coefficient one fewer,
+    /// which this does not tell apart: an 8-bit AC category of exactly 11
+    /// passes.
     pub fn set_twelve_bit(&mut self, twelve_bit: bool) {
-        self.extra_categories = if twelve_bit { 4 } else { 0 };
+        self.max_category = if twelve_bit { 15 } else { 11 };
     }
 
     /// The largest valid DC difference magnitude category.
     #[inline]
     pub fn max_dc_category(&self) -> u8 {
-        11 + self.extra_categories
+        self.max_category
     }
 
     /// The largest valid AC coefficient magnitude category.
     #[inline]
     pub fn max_ac_category(&self) -> u8 {
-        10 + self.extra_categories
+        self.max_category - 1
     }
 
     /// A value no valid stream holds was decoded as read: a magnitude
