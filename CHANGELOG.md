@@ -14,6 +14,12 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.1...v0.5.2) - 2026-11-28
+
+### Added
+
+- *(decode)* warning classes, is_complete/has_damage, and MissingEoi ([#51](https://github.com/Remade-With-Rust/rusty_jpeg/pull/51))
+
 ### Added
 
 - *(decode)* `WarningClass` and `Warning::class` / `conceals_pixels` / `may_alter_pixels`: every warning is `Concealed` (some pixels are stand-ins), `Damaged` (decoded from data known damaged; may be wrong) or `Harmless` (irregular stream, pixels untouched). `Decoder::is_complete` and `Decoder::has_damage` sum up a decode.
