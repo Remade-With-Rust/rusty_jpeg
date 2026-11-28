@@ -14,7 +14,12 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
-## [0.4.16](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.4.15...v0.4.16) - 2026-11-28
+## [0.5.0](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.4.15...v0.5.0) - 2026-11-28
+
+### Changed
+
+- **Decoded pixels change on x86 compared with 0.4.15.** The SSSE3/AVX2 IDCT and YCbCr→RGB kernels are now bit-exact twins of the scalar code, so every CPU (x86 with or without SIMD, aarch64, wasm, `platform_independent`) decodes a file to the same pixels. On x86, output moves by ±1–3 on about 2% of samples (±1 for 88% of them). Output on non-x86 targets and with `platform_independent` is unchanged. If you gate on decoded-pixel hashes (FFAI OCR diffs, Freehold old-vs-new gates, rusty_pdf corpus oracles), re-baseline once: this shift is expected.
+- Decode is 0.5–8% slower than 0.4.15 (still faster than zune-jpeg 0.5.15 on every layout we measured). No API changes; this is a minor bump so the pixel change is opt-in.
 
 ### Fixed
 
