@@ -14,6 +14,14 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ## [Unreleased]
 
+## [0.5.3](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.2...v0.5.3) - 2026-12-05
+
+### Other
+
+- 8,644 active installs
+- 8,587 active installs
+- 7,703 active installs
+
 ## [0.5.2](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.1...v0.5.2) - 2026-11-28
 
 ### Added
