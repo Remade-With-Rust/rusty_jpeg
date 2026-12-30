@@ -19,6 +19,10 @@ upstream possible.
   - `fdct_avx2_matches_scalar` gates the kernel. The golden test has one row
     for every build; its x86-64 row had pinned the wrong bytes as a rounding
     difference.
+- **Pictures of 65529 to 65535 rows decode in builds with overflow checks.**
+  A row count was multiplied in `u16`, so valid greyscale and progressive files
+  of that height panicked there (`attempt to multiply with overflow`). Found by
+  the `decode_planar` fuzz target. Builds without the checks were not affected.
 
 - **Warning classes.** `Warning::class()` puts every kind in one of three
   classes, and `Decoder::is_complete()` / `has_damage()` sum up a decode:

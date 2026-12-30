@@ -271,3 +271,38 @@ fn our_encoder_output_always_decodes() {
         }
     }
 }
+
+/// The row count was multiplied in `u16`, which overflowed for pictures above
+/// 65528 rows: valid greyscale and progressive files panicked in every build
+/// with overflow checks. (Without the checks the picture was right, so this
+/// test only bites in a debug build or under `-C overflow-checks`.)
+#[test]
+fn pictures_up_to_the_height_limit_decode() {
+    for height in [65528u16, 65529, u16::MAX] {
+        for (color, bpp) in [(ColorType::Luma, 1usize), (ColorType::Rgb, 3)] {
+            for progressive in [false, true] {
+                let stride = 8 * bpp;
+                let pixels: Vec<u8> = (0..stride * usize::from(height))
+                    .map(|i| (i / stride % 200) as u8)
+                    .collect();
+                let mut jpeg = Vec::new();
+                let mut encoder = Encoder::new(&mut jpeg, 100);
+                encoder.set_progressive(progressive);
+                encoder.encode(&pixels, 8, height, color).unwrap();
+
+                let decoded = Decoder::new(&jpeg[..]).decode().unwrap();
+                let worst = pixels
+                    .iter()
+                    .zip(&decoded)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max();
+                assert_eq!(decoded.len(), pixels.len());
+                assert!(
+                    worst <= Some(2),
+                    "height {height}, progressive {progressive}: {worst:?}"
+                );
+                Decoder::new(&jpeg[..]).decode_planar().unwrap();
+            }
+        }
+    }
+}

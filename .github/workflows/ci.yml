@@ -31,6 +31,13 @@ jobs:
       - name: Test (platform_independent)
         run: cargo test --release --no-default-features --features std,platform_independent
 
+      # `--release` wraps on integer overflow, a debug build panics. The hostile
+      # and extreme inputs have to pass with the checks on as well.
+      - name: Robustness with overflow checks
+        run: cargo test --release --test robustness
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+
   no-std:
     name: no_std (${{ matrix.target }})
     runs-on: ubuntu-latest
