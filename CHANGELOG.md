@@ -23,6 +23,23 @@ full account is in [CHANGES.md](CHANGES.md#040).
 
 ### Other
 
+- release v0.5.3
+- satisfy clippy 1.101 (test module last, no needless as_slice)
+- 15,547 active installs
+- 15,325 active installs
+- 8,644 active installs
+- 8,587 active installs
+- 7,703 active installs
+
+## [0.5.3](https://github.com/Remade-With-Rust/rusty_jpeg/compare/v0.5.2...v0.5.3) - 2026-12-30
+
+### Fixed
+
+- *(decode)* do not overflow the row count above 65528 rows
+- *(encode)* round the odd columns of rows 0 and 4 in the AVX2 forward DCT
+
+### Other
+
 - satisfy clippy 1.101 (test module last, no needless as_slice)
 - 15,547 active installs
 - 15,325 active installs
