@@ -6,6 +6,20 @@ upstream possible.
 
 ## Unreleased
 
+- **The AVX2 forward DCT rounds like the scalar one**
+  ([#53](https://github.com/Remade-With-Rust/rusty_jpeg/issues/53), reported
+  with the cause, a test and the fix by @maxim729467). `PW_DESCALE_P2X` was
+  eight 32-bit values but is added to 16-bit lanes, so the odd columns of rows
+  0 and 4 were cut off instead of rounded and often came out 1 too low. It is
+  sixteen 16-bit values in libjpeg-turbo, and now here.
+  - **Coded bytes change** on x86 with AVX2 and `simd` (the default). They now
+    equal the scalar build's. On 7 photos at 4:2:0 and 4:4:4: quality 50-95
+    0.01-0.03% larger at the same PSNR (within 0.002 dB), quality 100 0.24%
+    smaller and 0.02 dB better.
+  - `fdct_avx2_matches_scalar` gates the kernel. The golden test has one row
+    for every build; its x86-64 row had pinned the wrong bytes as a rounding
+    difference.
+
 - **Warning classes.** `Warning::class()` puts every kind in one of three
   classes, and `Decoder::is_complete()` / `has_damage()` sum up a decode:
   - `Concealed` (`is_complete()` false): some pixels are stand-ins --

@@ -283,13 +283,10 @@ JPEG half of the [Janus](https://github.com/Remade-With-Rust) camera pipeline
   works too (it advances past what was written). A `Vec<u8>` still works.
 - **No libm.** The few floats on the coding path were replaced by exact
   integer arithmetic, so a host and a chip code the same source to the same
-  bytes — **provided the host runs the scalar kernels** (`--no-default-features
-  --features std`, or `platform_independent`). The x86-64 SIMD kernels are not
-  bit-identical to their scalar twins (the AVX2 forward DCT and the SSSE3
-  inverse DCT round differently; a ±1 LSB matter), so a default host build is
-  not the oracle for a chip. `tests/no_std_surface.rs` pins both rows: the
-  scalar golden that `no_std` and `platform_independent` must share, and the
-  SIMD golden.
+  bytes. That holds for a default host build too: the SIMD kernels are
+  bit-identical to their scalar twins (up to 0.5.2 the x86 AVX2 forward DCT was
+  not, see [#53](https://github.com/Remade-With-Rust/rusty_jpeg/issues/53)).
+  `tests/no_std_surface.rs` pins one golden that every build must match.
 - **No environment.** The `RUSTY_JPEG_*` knobs read as their defaults; the
   configuration is what you set on the `Encoder`.
 - **No threads, no runtime CPU detection.** The synchronous worker and the
@@ -309,7 +306,7 @@ let jpeg = &out[..sink.written()];
 | Feature | Default | Effect |
 |---|---|---|
 | `std` | yes | `std::io` sources and sinks, the file constructor, the decoder's worker thread, runtime CPU detection, the environment knobs. Off: `no_std` + `alloc`, see above. |
-| `simd` | yes | AVX2/SSE4.1 kernels on x86; NEON on aarch64. Implies `std`. Not bit-identical to the scalar kernels (±1 LSB); the scalar build is the oracle for a chip. |
+| `simd` | yes | AVX2/SSE4.1 kernels on x86; NEON on aarch64. Implies `std`. Bit-identical to the scalar kernels. |
 | `rayon` | **no** | Decoder threading. Off because it measured slower at every image size — fork-join costs more than intra-frame parallelism buys. Implies `std`. |
 | `platform_independent` | no | Drop arch-specific code, `forbid(unsafe_code)`. |
 | `profile`, `counters` | no | Host measurement instruments (`rdtsc`, 64-bit atomics). Imply `std`. |

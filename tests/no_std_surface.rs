@@ -308,21 +308,15 @@ fn yuyv_color_type_and_stride() {
 }
 
 /// The cross-arm golden: the same picture must code to the same bytes on
-/// every build that uses the same kernels, and CI runs this file on all of
-/// them.
+/// **every** build, and CI runs this file on all of them.
 ///
-/// There are two rows because the SIMD kernels are **not** bit-identical to
-/// the scalar ones: the AVX2 forward DCT and the SSSE3 inverse DCT round
-/// differently from their scalar twins (a ±1 LSB matter; every SIMD path is
-/// gated against its own twin, `avx2_matches_scalar` and
-/// `avx2_pair_matches_ssse3_twice`, but SSSE3 was never the scalar IDCT). The
-/// scalar row is the one a chip produces, and it is what a `std` build
-/// without `simd` (or with `platform_independent`) produces too — so **the
-/// host oracle for a device is the scalar build**, `--no-default-features
-/// --features std`, and this row is the host-equals-chip gate. The SIMD row
-/// is checked only where those kernels actually run (x86-64 with AVX2).
+/// There is one row because every SIMD kernel is bit-identical to its scalar
+/// twin, so a default host build is an oracle for a chip. Until 0.5.3 there was
+/// a second row for x86-64: the AVX2 forward DCT did not round some
+/// coefficients (#53), and that row had pinned the wrong bytes. If one build
+/// ever needs its own row again, suspect its kernel first.
 ///
-/// A new value in either row is a bitstream change and needs a CHANGES entry.
+/// A new value is a bitstream change and needs a CHANGES entry.
 #[test]
 fn golden_bytes_are_identical_across_build_arms() {
     let baseline = encode_rgb(120, 88, 75);
@@ -360,29 +354,11 @@ fn golden_bytes_are_identical_across_build_arms() {
         "decoded bytes differ from the scalar oracle"
     );
     // (baseline q75, progressive+optimized+DRI q92, trellis q60, decoded fixture)
-    #[cfg(not(feature = "simd"))]
-    const SCALAR: [u64; 4] = [
+    const GOLDEN: [u64; 4] = [
         12050974125811034566,
         10306082704551533675,
         16135061612413811335,
         DECODED,
     ];
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const SIMD_X86_64: [u64; 4] = [
-        14979219519507235267,
-        6006205046085897254,
-        15888096585796694199,
-        DECODED,
-    ];
-    #[cfg(not(feature = "simd"))]
-    assert_eq!(got, SCALAR, "scalar kernels: coded bytes changed");
-    #[cfg(feature = "simd")]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") {
-            assert_eq!(got, SIMD_X86_64, "x86-64 SIMD kernels: coded bytes changed");
-            return;
-        }
-        eprintln!("simd build without the x86-64 AVX2 kernels; unpinned: {got:?}");
-    }
+    assert_eq!(got, GOLDEN, "coded bytes differ from the scalar oracle");
 }
