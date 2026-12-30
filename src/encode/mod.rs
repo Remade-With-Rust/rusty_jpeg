@@ -401,10 +401,7 @@ mod tests {
             .encode(&data, width, height, ColorType::Rgb)
             .unwrap();
 
-        assert!(result
-            .as_slice()
-            .windows(DRI_DATA.len())
-            .any(|w| w == DRI_DATA));
+        assert!(result.windows(DRI_DATA.len()).any(|w| w == DRI_DATA));
 
         check_result(data, width, height, &result, PixelFormat::RGB24);
     }
@@ -424,10 +421,7 @@ mod tests {
             .encode(&data, width, height, ColorType::Rgb)
             .unwrap();
 
-        assert!(result
-            .as_slice()
-            .windows(DRI_DATA.len())
-            .any(|w| w == DRI_DATA));
+        assert!(result.windows(DRI_DATA.len()).any(|w| w == DRI_DATA));
 
         check_result(data, width, height, &result, PixelFormat::RGB24);
     }
@@ -447,10 +441,7 @@ mod tests {
             .encode(&data, width, height, ColorType::Rgb)
             .unwrap();
 
-        assert!(result
-            .as_slice()
-            .windows(DRI_DATA.len())
-            .any(|w| w == DRI_DATA));
+        assert!(result.windows(DRI_DATA.len()).any(|w| w == DRI_DATA));
 
         check_result(data, width, height, &result, PixelFormat::RGB24);
     }
@@ -471,7 +462,6 @@ mod tests {
         let segment_data = b"\xEF\0\x09HOHOHO\0";
 
         assert!(result
-            .as_slice()
             .windows(segment_data.len())
             .any(|w| w == segment_data));
     }
@@ -497,7 +487,7 @@ mod tests {
 
         const MARKER: &[u8; 12] = b"ICC_PROFILE\0";
 
-        assert!(result.as_slice().windows(MARKER.len()).any(|w| w == MARKER));
+        assert!(result.windows(MARKER.len()).any(|w| w == MARKER));
 
         let mut decoder = Decoder::new(result.as_slice());
 
