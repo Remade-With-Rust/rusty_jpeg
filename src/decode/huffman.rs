@@ -545,32 +545,6 @@ fn extend(value: u16, count: u8) -> i16 {
     }
 }
 
-#[cfg(test)]
-mod ff_bytes_tests {
-    /// Every byte value in every lane, alone and next to every other value:
-    /// exactly the 0xFF bytes are flagged.
-    #[test]
-    fn ff_bytes_flags_exactly_the_ff_bytes() {
-        for lane in 0..8 {
-            for a in 0..=255u64 {
-                for b in [0u64, 1, 0x7F, 0x80, 0xFE, 0xFF] {
-                    let mut x = 0x0102_0304_0506_0708u64 ^ (b * 0x0101_0101_0101_0101);
-                    x &= !(0xFF << (8 * lane));
-                    x |= a << (8 * lane);
-                    let want = (0..8).fold(0u64, |m, i| {
-                        if (x >> (8 * i)) & 0xFF == 0xFF {
-                            m | (0x80 << (8 * i))
-                        } else {
-                            m
-                        }
-                    });
-                    assert_eq!(super::ff_bytes(x), want, "x = {x:#018x}");
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HuffmanTableClass {
     DC,
@@ -864,5 +838,31 @@ mod proofs {
     #[kani::proof]
     fn get_code_zero() {
         assert_eq!(crate::encode::get_code(0).0, 0);
+    }
+}
+
+#[cfg(test)]
+mod ff_bytes_tests {
+    /// Every byte value in every lane, alone and next to every other value:
+    /// exactly the 0xFF bytes are flagged.
+    #[test]
+    fn ff_bytes_flags_exactly_the_ff_bytes() {
+        for lane in 0..8 {
+            for a in 0..=255u64 {
+                for b in [0u64, 1, 0x7F, 0x80, 0xFE, 0xFF] {
+                    let mut x = 0x0102_0304_0506_0708u64 ^ (b * 0x0101_0101_0101_0101);
+                    x &= !(0xFF << (8 * lane));
+                    x |= a << (8 * lane);
+                    let want = (0..8).fold(0u64, |m, i| {
+                        if (x >> (8 * i)) & 0xFF == 0xFF {
+                            m | (0x80 << (8 * i))
+                        } else {
+                            m
+                        }
+                    });
+                    assert_eq!(super::ff_bytes(x), want, "x = {x:#018x}");
+                }
+            }
+        }
     }
 }
